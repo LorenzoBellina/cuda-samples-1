@@ -32,7 +32,10 @@
 typedef unsigned int uint;
 
 // collision kernel variants, selected on the command line with -mode=<name>
-enum CollideMode { COLLIDE_BASE = 0, NUM_COLLIDE_MODES };
+// base: sample originale (gather, letture da global memory)
+// ldg:  come base, letture tramite read-only data cache (Step 2)
+// smem: particelle vicine del blocco copiate in shared memory (Step 2)
+enum CollideMode { COLLIDE_BASE = 0, COLLIDE_LDG, COLLIDE_SMEM, NUM_COLLIDE_MODES };
 
 // simulation parameters
 struct SimParams

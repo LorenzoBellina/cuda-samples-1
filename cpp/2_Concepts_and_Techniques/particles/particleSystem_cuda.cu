@@ -185,13 +185,15 @@ extern "C"
     void collide(float *newVel,
                  float *sortedPos,
                  float *sortedVel,
+                 uint  *gridParticleHash,
                  uint  *gridParticleIndex,
                  uint  *cellStart,
                  uint  *cellEnd,
                  uint   numParticles,
                  uint   numCells,
                  int    mode,
-                 uint   blockSize)
+                 uint   blockSize,
+                 uint   smemCapacity)
     {
         // thread per particle
         uint numThreads, numBlocks;
@@ -199,6 +201,41 @@ extern "C"
 
         // execute the kernel variant selected by mode
         switch (mode) {
+        case COLLIDE_LDG:
+            collideLdgD<<<numBlocks, numThreads>>>((float4 *)newVel,
+                                                   (const float4 *)sortedPos,
+                                                   (const float4 *)sortedVel,
+                                                   gridParticleIndex,
+                                                   cellStart,
+                                                   cellEnd,
+                                                   numParticles);
+            break;
+
+        case COLLIDE_SMEM: {
+            // shared memory dinamica: posizioni delle strisce (terzo parametro della
+            // configurazione di lancio). Oltre 48 KB per blocco, statica (sFirst, ...) piu'
+            // dinamica, serve l'opt-in esplicito: lo si imposta una volta per dimensione.
+            static size_t optInBytes = 0;
+            size_t        smemBytes  = sizeof(float4) * smemCapacity;
+
+            if (smemBytes != optInBytes) {
+                checkCudaErrors(
+                    cudaFuncSetAttribute(collideSmemD, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smemBytes));
+                optInBytes = smemBytes;
+            }
+
+            collideSmemD<<<numBlocks, numThreads, smemBytes>>>((float4 *)newVel,
+                                                                (const float4 *)sortedPos,
+                                                                (const float4 *)sortedVel,
+                                                                gridParticleHash,
+                                                                gridParticleIndex,
+                                                                cellStart,
+                                                                cellEnd,
+                                                                numParticles,
+                                                                smemCapacity);
+            break;
+        }
+
         default:
         case COLLIDE_BASE:
             collideD<<<numBlocks, numThreads>>>((float4 *)newVel,

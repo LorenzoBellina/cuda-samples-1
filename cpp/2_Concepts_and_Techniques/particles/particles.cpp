@@ -140,9 +140,10 @@ unsigned int g_TotalErrors    = 0;
 char        *g_refFile        = NULL;
 
 // Experiment options (benchmark mode)
-const char *collideModeNames[NUM_COLLIDE_MODES] = {"base"};
+const char *collideModeNames[NUM_COLLIDE_MODES] = {"base", "ldg", "smem"};
 CollideMode collideMode                         = COLLIDE_BASE;
 uint        collideBlockSize                    = 64;
+uint        smemCapacity                        = 0; // -smemcap, 0 = automatic
 int         warmupIterations                    = 10;
 char       *g_dumpFile                          = NULL; // write final positions here
 char       *g_compareFile                       = NULL; // compare final positions with this file
@@ -424,6 +425,39 @@ void runBenchmark(int iterations, char *exec_path)
     int   timedFrames = psystem->stopPhaseTiming(phaseMs);
 
     printReport("gpu", 0, "-", iterations, fAvgSeconds, phaseMs, timedFrames, "cudaEvent");
+
+    if (collideMode == COLLIDE_SMEM) {
+        ParticleSystem::SmemStats s;
+        psystem->analyzeSmemCaching(&s);
+
+        printf("Shared memory caching (last frame, capacity %u positions = %u KB per block):\n",
+               psystem->getSmemCapacity(),
+               psystem->getSmemCapacity() * 16 / 1024);
+        printf("  blocks in shared memory  %u / %u (%.1f %%), mean strips %.0f particles\n",
+               s.cachedBlocks,
+               s.blocks,
+               100.0 * s.cachedBlocks / s.blocks,
+               s.meanStrip);
+        printf("  neighbour loads          %.0f (%.1f per particle), %.1f %% served by shared memory\n",
+               s.neighbourLoads,
+               s.neighbourLoads / numParticles,
+               100.0 * s.smemLoads / s.neighbourLoads);
+        printf("  global position loads    base %.0f, smem %.0f (%.2fx fewer)\n\n",
+               s.neighbourLoads,
+               s.globalLoadsSmem,
+               s.neighbourLoads / s.globalLoadsSmem);
+        printf("SMEM_HEADER,n,block,capacity,blocks,cached_blocks,mean_strip,neighbour_loads,smem_loads,global_loads_smem\n");
+        printf("SMEM,%u,%u,%u,%u,%u,%.1f,%.0f,%.0f,%.0f\n",
+               numParticles,
+               collideBlockSize,
+               psystem->getSmemCapacity(),
+               s.blocks,
+               s.cachedBlocks,
+               s.meanStrip,
+               s.neighbourLoads,
+               s.smemLoads,
+               s.globalLoadsSmem);
+    }
 
     if (g_dumpFile || g_compareFile) {
         float *hPos = (float *)malloc(sizeof(float) * 4 * numParticles);
@@ -948,6 +982,15 @@ int main(int argc, char **argv)
         }
     }
 
+    if (checkCmdLineFlag(argc, (const char **)argv, "smemcap")) {
+        smemCapacity = getCmdLineArgumentInt(argc, (const char **)argv, "smemcap");
+
+        if (smemCapacity > ParticleSystem::MAX_SMEM_CAPACITY) {
+            printf("-smemcap must be at most %u positions (99 KB)\n", ParticleSystem::MAX_SMEM_CAPACITY);
+            exit(EXIT_FAILURE);
+        }
+    }
+
     if (checkCmdLineFlag(argc, (const char **)argv, "warmup")) {
         warmupIterations = getCmdLineArgumentInt(argc, (const char **)argv, "warmup");
     }
@@ -1048,6 +1091,7 @@ int main(int argc, char **argv)
     initParticleSystem(numParticles, gridSize, !benchmark && g_refFile == NULL);
     psystem->setCollideMode(collideMode);
     psystem->setCollideBlockSize(collideBlockSize);
+    psystem->setSmemCapacity(smemCapacity);
     initParams();
 
     if (benchmark || g_refFile) {

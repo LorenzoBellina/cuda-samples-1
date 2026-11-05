@@ -93,6 +93,30 @@ public:
     void        setCollideBlockSize(uint b) { m_collideBlockSize = b; }
     uint        getCollideBlockSize() const { return m_collideBlockSize; }
 
+    // shared memory of the smem collide kernel, in particle positions (16 bytes each);
+    // 0 = automatic: the 9 strips hold about 9 * block particles at any density, plus a margin.
+    // Up to 99 KB per block on cc 8.6 (above 48 KB the kernel needs an explicit opt-in),
+    // minus 256 bytes for the kernel's static shared variables.
+    static const uint MAX_SMEM_CAPACITY = (99 * 1024 - 256) / 16;
+    void              setSmemCapacity(uint c) { m_smemCapacity = c; }
+    uint              getSmemCapacity() const
+    {
+        uint c = m_smemCapacity ? m_smemCapacity : 10 * m_collideBlockSize;
+        return c < MAX_SMEM_CAPACITY ? c : MAX_SMEM_CAPACITY;
+    }
+
+    // what the smem kernel does on the current sorted state (host-side replay)
+    struct SmemStats
+    {
+        uint   blocks;           // collide blocks
+        uint   cachedBlocks;     // blocks whose strips fit in shared memory
+        double meanStrip;        // mean particles copied per cached block
+        double neighbourLoads;   // particle loads of the gather loop (base kernel)
+        double smemLoads;        // ... of which served by shared memory in the smem kernel
+        double globalLoadsSmem;  // global particle loads of the smem kernel (copies + misses)
+    };
+    void analyzeSmemCaching(SmemStats *stats);
+
     // record per-phase CUDA events for the next maxFrames calls to update()
     void startPhaseTiming(int maxFrames);
     // wait for the recorded events, sum the time of each phase over the timed
@@ -164,6 +188,7 @@ protected: // data
 
     CollideMode m_collideMode;
     uint        m_collideBlockSize;
+    uint        m_smemCapacity;
 
     // NUM_PHASES + 1 events per timed frame (cudaEvent_t == CUevent_st *)
     struct CUevent_st **m_phaseEvents;

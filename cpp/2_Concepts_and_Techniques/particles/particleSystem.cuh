@@ -61,13 +61,15 @@ extern "C"
     void collide(float *newVel,
                  float *sortedPos,
                  float *sortedVel,
+                 uint  *gridParticleHash,
                  uint  *gridParticleIndex,
                  uint  *cellStart,
                  uint  *cellEnd,
                  uint   numParticles,
                  uint   numCells,
                  int    mode,
-                 uint   blockSize);
+                 uint   blockSize,
+                 uint   smemCapacity);
 
     void sortParticles(uint *dGridParticleHash, uint *dGridParticleIndex, uint numParticles);
 }

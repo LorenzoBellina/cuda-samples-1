@@ -43,8 +43,9 @@ Headless runs use `-benchmark`; the options below are added on top of the origin
 
 | Option | Default | Meaning |
 |---|---|---|
-| `-mode=<name>` | `base` | collision kernel variant (`base` = original sync-free gather kernel) |
+| `-mode=<name>` | `base` | collision kernel variant: `base` = original sync-free gather kernel, `ldg` = same with `const __restrict__` + `__ldg` (read-only data cache), `smem` = neighbour positions of the block cached in shared memory |
 | `-block=<k>` | `64` | threads per block of the collision kernel (multiple of 32) |
+| `-smemcap=<k>` | `10 * block` | `smem` only: shared memory per block, in particle positions (16 bytes each, at most 6320 = 99 KB) |
 | `-warmup=<k>` | `10` | warm-up steps; the system is then reset to the same initial state |
 | `-dump=<file>` | | write the final positions (float4 per particle) |
 | `-compare=<file>` | | compare the final positions with a dump, exit code 1 if any particle differs more than `-tol` |
@@ -63,6 +64,14 @@ differences grow over time).
 particles -benchmark -n=65536 -i=50 -dump=base.bin
 particles -benchmark -n=65536 -i=50 -mode=<variant> -compare=base.bin
 ```
+
+`ldg` and `smem` sum the forces in the same order as `base` and give bit-identical results (`-tol=0`).
+The `smem` kernel copies, for each block, the 9 contiguous strips of sorted particles that contain the
+neighbour cells of its particles (one strip per `dz, dy` pair, found by binary search on the sorted hashes)
+and reads positions from shared memory; blocks whose strips do not fit read from global memory. With
+`-mode=smem` the benchmark also prints a `SMEM,...` line: fraction of blocks served by shared memory and
+neighbour position loads of the gather loop in `base` versus global loads of `smem` (host-side replay of
+the last frame).
 
 The OpenMP backend gives bit-identical results for any number of threads and schedule, and matches the GPU
 within rounding (max position difference ~1e-5 after 25 steps, ~1e-3 after 50 because of the chaotic dynamics).

@@ -339,4 +339,312 @@ __global__ void collideD(float4 *newVel,            // output: new velocity
     newVel[originalIndex] = make_float4(vel + force, 0.0f);
 }
 
+// =======================================================================================
+// Step 2 - caching delle particelle vicine
+//
+// In collideD ogni thread legge da global memory le particelle delle 27 celle vicine.
+// Thread consecutivi di un blocco hanno particelle ordinate per cella, quindi vicine nello
+// spazio: le loro celle vicine coincidono in gran parte e la stessa particella viene letta
+// da molti thread del blocco (e da blocchi diversi). Le due varianti seguenti sfruttano
+// questo riuso in due modi diversi:
+//  - ldg:  lascia il riuso alla cache hardware, ma passa per la read-only data cache;
+//  - smem: il blocco copia una volta in shared memory le particelle che gli servono
+//          e i thread le rileggono da li' (cache gestita via software).
+// Entrambe sommano le forze nello stesso ordine di collideD, quindi danno lo stesso
+// risultato bit a bit: cambia solo da dove arrivano i dati.
+// =======================================================================================
+
+// ---------------------------------------------------------------------------------------
+// Variante "ldg": stesso algoritmo di collideD con i puntatori in sola lettura marcati
+// const __restrict__ e letti con __ldg [Lez03 parte4 - linee guida: "per dati che saranno
+// solo letti, utilizzare read-only data-cache tramite __ldg"]. __restrict__ garantisce al
+// compilatore che gli array non si sovrappongono a newVel, per cui i caricamenti possono
+// essere emessi come LDG non coerenti (cache L1/texture), senza dover tenere conto delle
+// scritture del kernel.
+// ---------------------------------------------------------------------------------------
+__device__ float3 collideCellLdg(int3                         gridPos,
+                                 uint                         index,
+                                 float3                       pos,
+                                 float3                       vel,
+                                 const float4 *__restrict__ oldPos,
+                                 const float4 *__restrict__ oldVel,
+                                 const uint *__restrict__   cellStart,
+                                 const uint *__restrict__   cellEnd)
+{
+    uint gridHash   = calcGridHash(gridPos);
+    uint startIndex = __ldg(&cellStart[gridHash]);
+
+    float3 force = make_float3(0.0f);
+
+    if (startIndex != 0xffffffff) {
+        uint endIndex = __ldg(&cellEnd[gridHash]);
+
+        for (uint j = startIndex; j < endIndex; j++) {
+            if (j != index) {
+                float3 pos2 = make_float3(__ldg(&oldPos[j]));
+                float3 vel2 = make_float3(__ldg(&oldVel[j]));
+
+                force += collideSpheres(
+                    pos, pos2, vel, vel2, cudaParams.particleRadius, cudaParams.particleRadius, cudaParams.attraction);
+            }
+        }
+    }
+
+    return force;
+}
+
+__global__ void collideLdgD(float4 *__restrict__       newVel,
+                            const float4 *__restrict__ oldPos,
+                            const float4 *__restrict__ oldVel,
+                            const uint *__restrict__   gridParticleIndex,
+                            const uint *__restrict__   cellStart,
+                            const uint *__restrict__   cellEnd,
+                            uint                       numParticles)
+{
+    uint index = __mul24(blockIdx.x, blockDim.x) + threadIdx.x;
+
+    if (index >= numParticles)
+        return;
+
+    float3 pos = make_float3(__ldg(&oldPos[index]));
+    float3 vel = make_float3(__ldg(&oldVel[index]));
+
+    int3   gridPos = calcGridPos(pos);
+    float3 force   = make_float3(0.0f);
+
+    for (int z = -1; z <= 1; z++) {
+        for (int y = -1; y <= 1; y++) {
+            for (int x = -1; x <= 1; x++) {
+                int3 neighbourPos = gridPos + make_int3(x, y, z);
+                force += collideCellLdg(neighbourPos, index, pos, vel, oldPos, oldVel, cellStart, cellEnd);
+            }
+        }
+    }
+
+    force += collideSpheres(pos,
+                            cudaParams.colliderPos,
+                            vel,
+                            make_float3(0.0f, 0.0f, 0.0f),
+                            cudaParams.particleRadius,
+                            cudaParams.colliderRadius,
+                            0.0f);
+
+    uint originalIndex    = __ldg(&gridParticleIndex[index]);
+    newVel[originalIndex] = make_float4(vel + force, 0.0f);
+}
+
+// ---------------------------------------------------------------------------------------
+// Variante "smem": shared memory come cache gestita via software [Lez03 parte3c - Shared
+// Memory; Lez03 parte8 - trasposta con shared memory, stessa idea di tiling].
+//
+// Quali particelle servono al blocco. Le particelle sono ordinate per hash di cella
+// h = (z * gy + y) * gx + x, quindi il blocco copre un intervallo di celle [h0, h1]
+// (cella della prima e dell'ultima particella del blocco). Il vicino (dx, dy, dz) di una
+// cella h ha hash h + dz*gx*gy + dy*gx + dx, per cui, fissati dz e dy, tutti i vicini
+// delle celle del blocco cadono nella striscia di hash
+//     [h0 + dz*gx*gy + dy*gx - 1,  h1 + dz*gx*gy + dy*gx + 1].
+// Poiche' le particelle sono ordinate per hash, ogni striscia di celle corrisponde a un
+// intervallo CONTIGUO di particelle, che si trova con una ricerca binaria sull'array degli
+// hash ordinati. Il blocco copia quindi 9 strisce contigue (una per coppia dz, dy) di
+// posizioni e velocita': letture consecutive da thread consecutivi, cioe' accessi
+// coalescenti [Lez03 parte3b - Coalesced Access alla Global Memory].
+// (Una prima versione usava 3 strisce, una per dz, da [h0 + dz*gx*gy - gx - 1] a
+// [h1 + dz*gx*gy + gx + 1]: e' piu' semplice ma include quasi due righe intere di celle
+// che non servono, e a densita' alta non stava quasi mai in shared memory.)
+//
+// Fasi del kernel, separate da barrier di blocco [Lez03 parte3c - __syncthreads per
+// evitare race condition sulla shared memory]:
+//  1. 18 thread calcolano con ricerca binaria gli estremi delle 9 strisce;
+//  2. il thread 0 calcola gli offset in shared memory e se le strisce ci stanno;
+//  3. tutti i thread copiano le strisce in shared memory (loop con passo blockDim.x);
+//  4. ogni thread calcola le forze sulla propria particella leggendo da shared memory.
+// La barrier tra 3 e 4 e' indispensabile: un thread legge particelle copiate da altri.
+//
+// Dimensione e occupancy. La shared memory e' allocata dinamicamente [Lez03 parte3c -
+// Allocazione dinamica] con capacita' fissa (capacity posizioni, 16 byte l'una). Le 9
+// strisce contengono circa 9 * blockDim particelle qualunque sia la densita' (se la
+// densita' raddoppia il blocco copre meta' delle celle, ma ogni cella ha il doppio delle
+// particelle); se non ci stanno il blocco legge da global memory come collideD
+// (fallback). Piu' capacita' significa meno fallback ma meno blocchi residenti per SM;
+// inoltre su Ampere L1 e shared memory condividono la stessa memoria fisica [Lez03
+// parte3a], quindi la shared memory sottrae spazio alla cache L1 usata dalle altre letture.
+//
+// Celle "avvolte". calcGridHash avvolge la griglia ai bordi (la cella x = -1 diventa
+// x = gx - 1): queste celle possono cadere fuori dalle strisce. Per non sbagliare il
+// controllo si fa sugli indici delle particelle: una cella si legge da shared memory solo
+// se tutto il suo intervallo [start, end) e' dentro la striscia copiata, altrimenti da
+// global memory.
+//
+// Solo posizioni in shared memory. Una prima versione copiava posizioni e velocita'
+// (32 byte per particella, circa 9 * 32 = 288 byte per thread): con blocchi da 128 thread
+// entravano solo 2 blocchi per SM e Nsight Compute misurava il 14% di warp attivi contro
+// il 69% di collideD, che inoltre ha gia' il 73% di hit rate in L1. La velocita' del vicino
+// serve pero' solo se le due sfere si toccano (dist < 2r), cioe' per pochi vicini su ~30:
+// la si legge da global memory solo in quel caso, e la shared memory per thread si dimezza.
+// Il controllo dist < 2r e' lo stesso di collideSpheres, quindi il risultato non cambia.
+//
+// Bank conflict [Lez03 parte3c]: i thread di un warp leggono particelle diverse (ognuno
+// scorre le proprie celle vicine), quindi gli accessi float4 in shared memory hanno
+// indirizzi irregolari; il costo dei conflitti si misura con Nsight Compute (Step 4).
+// ---------------------------------------------------------------------------------------
+
+// forza sulla particella index dovuta alle particelle [start, end) di una cella;
+// P contiene le posizioni a partire dall'indice globale base, oldVel e' in global memory
+__device__ float3 collideRange(uint                       start,
+                               uint                       end,
+                               uint                       index,
+                               float3                     pos,
+                               float3                     vel,
+                               const float4              *P,
+                               uint                       base,
+                               const float4 *__restrict__ oldVel)
+{
+    float3 force       = make_float3(0.0f);
+    float  collideDist = cudaParams.particleRadius + cudaParams.particleRadius;
+
+    for (uint j = start; j < end; j++) {
+        if (j != index) {
+            float3 pos2 = make_float3(P[j - base]);
+
+            if (length(pos2 - pos) < collideDist) {
+                float3 vel2 = make_float3(oldVel[j]);
+
+                force += collideSpheres(
+                    pos, pos2, vel, vel2, cudaParams.particleRadius, cudaParams.particleRadius, cudaParams.attraction);
+            }
+        }
+    }
+
+    return force;
+}
+
+__global__ void collideSmemD(float4 *__restrict__       newVel,
+                             const float4 *__restrict__ oldPos,
+                             const float4 *__restrict__ oldVel,
+                             const uint *__restrict__   gridParticleHash,
+                             const uint *__restrict__   gridParticleIndex,
+                             const uint *__restrict__   cellStart,
+                             const uint *__restrict__   cellEnd,
+                             uint                       numParticles,
+                             uint                       capacity)
+{
+    cg::thread_block cta = cg::this_thread_block();
+
+    extern __shared__ float4 sPos[]; // capacity posizioni
+
+    // striscia s = (dz + 1) * 3 + (dy + 1)
+    __shared__ uint sFirst[9];  // prima particella della striscia
+    __shared__ uint sLast[9];   // ... e particella successiva all'ultima
+    __shared__ uint sOffset[9]; // posizione della striscia in sPos
+    __shared__ bool sCached;    // le 9 strisce stanno nella shared memory?
+
+    uint blockFirst = __mul24(blockIdx.x, blockDim.x);
+    uint blockLast  = min(blockFirst + blockDim.x, numParticles); // esclusivo
+    uint index      = blockFirst + threadIdx.x;
+
+    // 1. estremi delle strisce: thread 2s e 2s+1 cercano inizio e fine della striscia s
+    //    (18 thread dello stesso warp; blockDim.x >= 32)
+    if (threadIdx.x < 18) {
+        int  s     = threadIdx.x >> 1;
+        bool upper = threadIdx.x & 1;
+        int  gx    = cudaParams.gridSize.x;
+        int  off   = (s / 3 - 1) * gx * (int)cudaParams.gridSize.y + (s % 3 - 1) * gx;
+        int  key   = upper ? (int)gridParticleHash[blockLast - 1] + off + 2 : (int)gridParticleHash[blockFirst] + off - 1;
+        key        = max(0, min(key, (int)cudaParams.numCells));
+
+        // lower bound: prima particella con hash >= key
+        uint lo = 0, hi = numParticles;
+
+        while (lo < hi) {
+            uint mid = (lo + hi) >> 1;
+
+            if (gridParticleHash[mid] < (uint)key)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+
+        if (upper)
+            sLast[s] = lo;
+        else
+            sFirst[s] = lo;
+    }
+
+    cg::sync(cta);
+
+    // 2. offset delle strisce e controllo di capacita'
+    if (threadIdx.x == 0) {
+        uint total = 0;
+
+        for (int s = 0; s < 9; s++) {
+            sOffset[s] = total;
+            total += sLast[s] - sFirst[s];
+        }
+
+        sCached = total <= capacity;
+    }
+
+    cg::sync(cta);
+
+    // 3. copia cooperativa e coalescente delle strisce
+    if (sCached) {
+        for (int s = 0; s < 9; s++) {
+            uint n = sLast[s] - sFirst[s];
+
+            for (uint i = threadIdx.x; i < n; i += blockDim.x) {
+                sPos[sOffset[s] + i] = oldPos[sFirst[s] + i];
+            }
+        }
+    }
+
+    cg::sync(cta);
+
+    // 4. forze sulla particella del thread, nello stesso ordine di collideD
+    if (index >= numParticles)
+        return;
+
+    float3 pos = make_float3(oldPos[index]);
+    float3 vel = make_float3(oldVel[index]);
+
+    int3   gridPos = calcGridPos(pos);
+    float3 force   = make_float3(0.0f);
+
+    for (int z = -1; z <= 1; z++) {
+        for (int y = -1; y <= 1; y++) {
+            int k = (z + 1) * 3 + (y + 1); // striscia che contiene le celle (x-1..x+1, y, z)
+
+            for (int x = -1; x <= 1; x++) {
+                uint   gridHash   = calcGridHash(gridPos + make_int3(x, y, z));
+                uint   startIndex = cellStart[gridHash];
+                float3 cellForce  = make_float3(0.0f);
+
+                if (startIndex != 0xffffffff) {
+                    uint endIndex = cellEnd[gridHash];
+
+                    if (sCached && startIndex >= sFirst[k] && endIndex <= sLast[k]) {
+                        cellForce =
+                            collideRange(startIndex, endIndex, index, pos, vel, sPos, sFirst[k] - sOffset[k], oldVel);
+                    }
+                    else {
+                        cellForce = collideRange(startIndex, endIndex, index, pos, vel, oldPos, 0, oldVel);
+                    }
+                }
+
+                force += cellForce;
+            }
+        }
+    }
+
+    force += collideSpheres(pos,
+                            cudaParams.colliderPos,
+                            vel,
+                            make_float3(0.0f, 0.0f, 0.0f),
+                            cudaParams.particleRadius,
+                            cudaParams.colliderRadius,
+                            0.0f);
+
+    uint originalIndex    = gridParticleIndex[index];
+    newVel[originalIndex] = make_float4(vel + force, 0.0f);
+}
+
 #endif

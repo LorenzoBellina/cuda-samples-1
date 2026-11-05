@@ -44,6 +44,7 @@ ParticleSystem::ParticleSystem(uint numParticles, uint3 gridSize, bool bUseOpenG
     , m_solverIterations(1)
     , m_collideMode(COLLIDE_BASE)
     , m_collideBlockSize(64)
+    , m_smemCapacity(0)
     , m_phaseEvents(NULL)
     , m_maxTimedFrames(0)
     , m_timedFrames(0)
@@ -309,13 +310,15 @@ void ParticleSystem::update(float deltaTime)
     collide(m_dVel,
             m_dSortedPos,
             m_dSortedVel,
+            m_dGridParticleHash,
             m_dGridParticleIndex,
             m_dCellStart,
             m_dCellEnd,
             m_numParticles,
             m_numGridCells,
             m_collideMode,
-            m_collideBlockSize);
+            m_collideBlockSize,
+            getSmemCapacity());
 
     recordPhaseEvent(NUM_PHASES);
 
@@ -389,6 +392,84 @@ int ParticleSystem::stopPhaseTiming(float *phaseMs)
     m_timedFrames    = 0;
 
     return frames;
+}
+
+// Replays on the host, for the sorted state of the last update(), the strip computation
+// of collideSmemD (see particles_kernel_impl.cuh) and counts the neighbour position loads
+// (16 bytes each) of the gather loop: how many the base kernel issues to global memory,
+// how many the smem kernel serves from shared memory, and how many global loads the smem
+// kernel still issues (strip copies + cells outside the strips + blocks that do not fit).
+// Velocity loads (all neighbours in base, only touching ones in smem) and the lookups of
+// cellStart/cellEnd and of the particle itself are not counted.
+void ParticleSystem::analyzeSmemCaching(SmemStats *s)
+{
+    uint *hash = new uint[m_numParticles];
+    copyArrayFromDevice(hash, m_dGridParticleHash, 0, sizeof(uint) * m_numParticles);
+    copyArrayFromDevice(m_hCellStart, m_dCellStart, 0, sizeof(uint) * m_numGridCells);
+    copyArrayFromDevice(m_hCellEnd, m_dCellEnd, 0, sizeof(uint) * m_numGridCells);
+
+    const int  gx = m_params.gridSize.x, gy = m_params.gridSize.y, gz = m_params.gridSize.z;
+    const int  slab     = gx * gy;
+    const uint capacity = getSmemCapacity();
+    double     stripSum = 0.0;
+
+    memset(s, 0, sizeof(*s));
+
+    for (uint b0 = 0; b0 < m_numParticles; b0 += m_collideBlockSize) {
+        uint b1 = std::min(b0 + m_collideBlockSize, m_numParticles);
+        uint first[9], last[9], total = 0;
+
+        for (int k = 0; k < 9; k++) {
+            int off = (k / 3 - 1) * slab + (k % 3 - 1) * gx;
+            int lo  = std::max(0, std::min((int)hash[b0] + off - 1, (int)m_numGridCells));
+            int hi  = std::max(0, std::min((int)hash[b1 - 1] + off + 2, (int)m_numGridCells));
+            first[k] = (uint)(std::lower_bound(hash, hash + m_numParticles, (uint)lo) - hash);
+            last[k]  = (uint)(std::lower_bound(hash, hash + m_numParticles, (uint)hi) - hash);
+            total += last[k] - first[k];
+        }
+
+        bool cached = total <= capacity;
+        s->blocks++;
+
+        if (cached) {
+            s->cachedBlocks++;
+            stripSum += total;
+            s->globalLoadsSmem += total;
+        }
+
+        for (uint i = b0; i < b1; i++) {
+            int x = hash[i] % gx, y = (hash[i] / gx) % gy, z = hash[i] / slab;
+
+            for (int dz = -1; dz <= 1; dz++) {
+                for (int dy = -1; dy <= 1; dy++) {
+                    for (int dx = -1; dx <= 1; dx++) {
+                        uint nh = ((z + dz) & (gz - 1)) * slab + ((y + dy) & (gy - 1)) * gx + ((x + dx) & (gx - 1));
+                        uint start = m_hCellStart[nh];
+
+                        if (start == 0xffffffff) {
+                            continue;
+                        }
+
+                        uint   end = m_hCellEnd[nh];
+                        double n   = (double)(end - start) - ((i >= start && i < end) ? 1.0 : 0.0);
+                        s->neighbourLoads += n;
+
+                        int k = (dz + 1) * 3 + (dy + 1);
+
+                        if (cached && start >= first[k] && end <= last[k]) {
+                            s->smemLoads += n;
+                        }
+                        else {
+                            s->globalLoadsSmem += n;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    s->meanStrip = s->cachedBlocks ? stripSum / s->cachedBlocks : 0.0;
+    delete[] hash;
 }
 
 void ParticleSystem::dumpGrid()
