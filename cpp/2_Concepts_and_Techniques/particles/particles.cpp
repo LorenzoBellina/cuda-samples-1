@@ -149,9 +149,10 @@ char       *g_dumpFile                          = NULL; // write final positions
 char       *g_compareFile                       = NULL; // compare final positions with this file
 float       compareTolerance                    = 1.0e-3f;
 
-// CPU backend (Step 1): -backend=omp -threads=<k> -schedule=<kind>[:<chunk>]
+// CPU backend (Step 1): -backend=omp -threads=<k> -schedule=<kind>[:<chunk>] -sort=std|radix
 bool useOmp              = false;
 char ompScheduleName[64] = "static";
+bool ompRadixSort        = false; // -sort=radix: parallel radix sort instead of serial std::sort
 
 const char *sSDKsample = "CUDA Particles Simulation";
 
@@ -305,9 +306,10 @@ void printReport(const char  *backend,
         printf(",%s_ms", ParticleSystem::getPhaseName(p));
     }
 
+    // omp: "base" = serial std::sort (Step 1 reference), "radix" = parallel radix sort
     printf("\nCSV,%s,%s,%u,%u,%u,%d,%s,%d,%.5f",
            backend,
-           collideModeNames[collideMode],
+           strcmp(backend, "gpu") == 0 ? collideModeNames[collideMode] : (ompRadixSort ? "radix" : "base"),
            numParticles,
            gridSize.x,
            strcmp(backend, "gpu") == 0 ? collideBlockSize : 0,
@@ -341,6 +343,7 @@ void runBenchmarkOmp(int iterations)
 {
     ParticleSystemOmp ompSystem(numParticles, psystem->getParams());
 
+    ompSystem.setRadixSort(ompRadixSort);
     ompSystem.setState(psystem->getHostArray(ParticleSystem::POSITION),
                        psystem->getHostArray(ParticleSystem::VELOCITY));
 
@@ -355,12 +358,13 @@ void runBenchmarkOmp(int iterations)
     }
 
     printf("Run %u particles simulation for %d iterations on CPU (OpenMP: %d threads, %d procs, "
-           "collide schedule = %s, warm-up = %d)...\n\n",
+           "collide schedule = %s, sort = %s, warm-up = %d)...\n\n",
            numParticles,
            iterations,
            omp_get_max_threads(),
            omp_get_num_procs(),
            ompScheduleName,
+           ompRadixSort ? "parallel radix" : "serial std::sort",
            warmupIterations);
 
     ompSystem.resetPhaseTiming();
@@ -1016,6 +1020,20 @@ int main(int argc, char **argv)
         }
         else if (STRCASECMP(name, "gpu") != 0) {
             printf("Unknown -backend=%s, valid backends: gpu omp\n", name);
+            exit(EXIT_FAILURE);
+        }
+    }
+
+    // sort phase of the OpenMP backend: serial std::sort (default) or parallel radix sort
+    if (checkCmdLineFlag(argc, (const char **)argv, "sort")) {
+        char *name = NULL;
+        getCmdLineArgumentString(argc, (const char **)argv, "sort", &name);
+
+        if (STRCASECMP(name, "radix") == 0) {
+            ompRadixSort = true;
+        }
+        else if (STRCASECMP(name, "std") != 0) {
+            printf("Unknown -sort=%s, valid sorts: std radix\n", name);
             exit(EXIT_FAILURE);
         }
     }

@@ -95,6 +95,9 @@ ParticleSystemOmp::ParticleSystemOmp(uint numParticles, const SimParams &params)
     , m_cellStart(params.numCells)
     , m_cellEnd(params.numCells)
     , m_sortKeys(numParticles)
+    , m_radixSort(false)
+    , m_tmpHash(numParticles)
+    , m_tmpIndex(numParticles)
 {
     resetPhaseTiming();
 }
@@ -226,16 +229,22 @@ void ParticleSystemOmp::calcHash()
 }
 
 // Fase 3 - ordinamento per hash (thrust::sort_by_key, radix sort, nella versione CUDA).
-// Questa fase e' lasciata volutamente SERIALE: e' la frazione s della legge di Amdahl
-// [Lez01 - Amdahl's law e strong scalability] e limita lo speedup ottenibile a
-// 1 / (s + (1-s)/T). Il tempo per fase stampato dal driver permette di stimare s e di
-// confrontare il limite teorico con lo speedup misurato.
+// Nella versione di riferimento (default) questa fase e' lasciata volutamente SERIALE: e' la
+// frazione s della legge di Amdahl [Lez01 - Amdahl's law e strong scalability] e limita lo
+// speedup ottenibile a 1 / (s + (1-s)/T). Il tempo per fase stampato dal driver permette di
+// stimare s e di confrontare il limite teorico con lo speedup misurato. Con -sort=radix si
+// usa invece radixSortParticles(), che parallelizza anche questa fase.
 // Solo l'impacchettamento delle chiavi (hash << 32 | index) e lo spacchettamento sono
 // parallelizzati (map indipendenti). Ordinare la coppia (hash, index) da' lo stesso ordine
 // del radix sort stabile della GPU: le particelle di una cella restano in ordine di
 // indice, quindi l'ordine delle somme in collide() coincide con quello della GPU.
 void ParticleSystemOmp::sortParticles()
 {
+    if (m_radixSort) {
+        radixSortParticles();
+        return;
+    }
+
     const int n = (int)m_numParticles;
 
 #pragma omp parallel for schedule(static)
@@ -249,6 +258,119 @@ void ParticleSystemOmp::sortParticles()
     for (int i = 0; i < n; i++) {
         m_gridParticleHash[i]  = (uint)(m_sortKeys[i] >> 32);
         m_gridParticleIndex[i] = (uint)(m_sortKeys[i] & 0xffffffffu);
+    }
+}
+
+// Fase 3, variante parallela (-sort=radix): radix sort LSD delle coppie (hash, index),
+// lo stesso algoritmo usato da thrust::sort_by_key sulla GPU.
+//
+// L'hash e' minore di numCells = 2^bits (griglia di lato potenza di 2), quindi bastano
+// "bits" bit (18 con la griglia 64^3) invece di 32. Si ordinano in "passes" passate
+// cifre di digitBits bit, dalla meno significativa; con al massimo 11 bit per cifra
+// la griglia 64^3 richiede 2 passate da 9 bit (512 bucket).
+//
+// Ogni passata, dentro un'unica regione parallela (fork una sola volta per tutto il sort):
+//   1. istogramma: ogni thread conta le cifre del proprio chunk contiguo [lo, hi) in un
+//      istogramma privato (nessuna race, nessuna atomica);
+//   2. exclusive prefix-sum [Lez03 parte10 - prefix-sum] degli istogrammi, in ordine
+//      cifra-maggiore e thread-minore: count[t][d] diventa la posizione di output del primo
+//      elemento di cifra d del thread t. Lo fa un solo thread (direttiva single [Lez04]):
+//      sono buckets * T contatori (8192 con 16 thread), trascurabili rispetto a N;
+//   3. scatter: ogni thread riscrive il proprio chunk, nell'ordine originale, alle
+//      posizioni calcolate.
+// Tra le tre fasi servono barrier [Lez04 - direttiva barrier]: lo scan deve vedere tutti
+// gli istogrammi e lo scatter deve vedere tutti gli offset. La barrier implicita alla fine
+// del single copre la seconda; la prima e la barrier finale (prima della passata
+// successiva, che legge l'output di questa) sono esplicite.
+//
+// Il sort e' STABILE: dentro un chunk l'ordine e' conservato e i chunk dei thread con
+// indice minore finiscono prima. Poiche' calcHash() scrive index = i in ordine crescente,
+// ordinare stabilmente per hash da' esattamente l'ordine (hash, index) di std::sort:
+// i risultati sono identici bit a bit a quelli della versione seriale.
+//
+// Il partizionamento in chunk e' fatto a mano con omp_get_thread_num() invece che con
+// "omp for": serve che ogni thread lavori sullo STESSO chunk nell'istogramma e nello
+// scatter. Gli istogrammi sono separati da stride multipli di 64 byte per evitare false
+// sharing tra thread sulla stessa linea di cache [Lez02 parte3].
+void ParticleSystemOmp::radixSortParticles()
+{
+    const int  n              = (int)m_numParticles;
+    const uint RADIX_MAX_BITS = 11;
+
+    uint bits = 1;
+
+    while ((1u << bits) < m_numGridCells) {
+        bits++;
+    }
+
+    const uint passes    = (bits + RADIX_MAX_BITS - 1) / RADIX_MAX_BITS;
+    const uint digitBits = (bits + passes - 1) / passes;
+    const uint buckets   = 1u << digitBits;
+    const uint mask      = buckets - 1;
+    const uint stride    = (buckets + 15) & ~15u; // 16 uint = 64 byte
+
+    m_radixCount.resize((size_t)omp_get_max_threads() * stride);
+
+#pragma omp parallel
+    {
+        const int T  = omp_get_num_threads();
+        const int t  = omp_get_thread_num();
+        const int lo = (int)((long long)n * t / T);
+        const int hi = (int)((long long)n * (t + 1) / T);
+
+        // puntatori privati: ogni thread scambia i propri sorgente/destinazione
+        uint *srcHash  = m_gridParticleHash.data();
+        uint *srcIndex = m_gridParticleIndex.data();
+        uint *dstHash  = m_tmpHash.data();
+        uint *dstIndex = m_tmpIndex.data();
+        uint *count    = &m_radixCount[(size_t)t * stride];
+
+        for (uint pass = 0; pass < passes; pass++) {
+            const uint shift = pass * digitBits;
+
+            // 1. istogramma privato
+            std::fill(count, count + buckets, 0u);
+
+            for (int i = lo; i < hi; i++) {
+                count[(srcHash[i] >> shift) & mask]++;
+            }
+
+#pragma omp barrier
+
+            // 2. exclusive prefix-sum, cifra-maggiore e thread-minore
+#pragma omp single
+            {
+                uint sum = 0;
+
+                for (uint d = 0; d < buckets; d++) {
+                    for (int u = 0; u < T; u++) {
+                        uint &c = m_radixCount[(size_t)u * stride + d];
+                        uint  k = c;
+                        c       = sum;
+                        sum += k;
+                    }
+                }
+            } // barrier implicita
+
+            // 3. scatter stabile del proprio chunk
+            for (int i = lo; i < hi; i++) {
+                uint dst      = count[(srcHash[i] >> shift) & mask]++;
+                dstHash[dst]  = srcHash[i];
+                dstIndex[dst] = srcIndex[i];
+            }
+
+#pragma omp barrier
+
+            std::swap(srcHash, dstHash);
+            std::swap(srcIndex, dstIndex);
+        }
+    }
+
+    // con un numero dispari di passate il risultato e' nei buffer temporanei: basta
+    // scambiare i vettori (O(1), nessuna copia)
+    if (passes % 2 == 1) {
+        m_gridParticleHash.swap(m_tmpHash);
+        m_gridParticleIndex.swap(m_tmpIndex);
     }
 }
 

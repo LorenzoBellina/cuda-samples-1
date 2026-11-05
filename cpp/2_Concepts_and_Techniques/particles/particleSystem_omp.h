@@ -28,6 +28,10 @@ public:
 
     const float *getPos() const { return (const float *)m_pos.data(); }
 
+    // fase di sort: false = std::sort seriale (versione di riferimento dello Step 1),
+    // true = radix sort parallelo (opzione -sort=radix del driver)
+    void setRadixSort(bool radix) { m_radixSort = radix; }
+
     // tempi per fase (omp_get_wtime) accumulati dall'ultima resetPhaseTiming()
     void resetPhaseTiming();
     int  getPhaseTiming(float *phaseMs) const; // ms totali per fase, ritorna i frame misurati
@@ -36,6 +40,7 @@ private:
     void integrate(float deltaTime);
     void calcHash();
     void sortParticles();
+    void radixSortParticles();
     void reorderDataAndFindCellStart();
     void collide();
 
@@ -49,6 +54,11 @@ private:
     std::vector<uint>   m_gridParticleHash, m_gridParticleIndex;
     std::vector<uint>   m_cellStart, m_cellEnd;
     std::vector<unsigned long long> m_sortKeys;
+
+    // radix sort: buffer di destinazione di ogni passata e istogrammi per thread
+    bool              m_radixSort;
+    std::vector<uint> m_tmpHash, m_tmpIndex;
+    std::vector<uint> m_radixCount;
 
     double m_phaseSec[ParticleSystem::NUM_PHASES];
     int    m_timedFrames;
