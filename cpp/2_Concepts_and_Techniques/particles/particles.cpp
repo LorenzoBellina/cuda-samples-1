@@ -140,7 +140,7 @@ unsigned int g_TotalErrors    = 0;
 char        *g_refFile        = NULL;
 
 // Experiment options (benchmark mode)
-const char *collideModeNames[NUM_COLLIDE_MODES] = {"base", "ldg", "smem"};
+const char *collideModeNames[NUM_COLLIDE_MODES] = {"base", "ldg", "smem", "scatter", "half", "half-smem", "half-warp"};
 CollideMode collideMode                         = COLLIDE_BASE;
 uint        collideBlockSize                    = 64;
 uint        smemCapacity                        = 0; // -smemcap, 0 = automatic
@@ -461,6 +461,47 @@ void runBenchmark(int iterations, char *exec_path)
                s.neighbourLoads,
                s.smemLoads,
                s.globalLoadsSmem);
+    }
+
+    // atomiche per frame delle varianti dello Step 3, in operazioni di singolo thread
+    // (atomicAdd su una componente float), contate dalle coppie a contatto dell'ultimo frame:
+    //   scatter:   3 per coppia ordinata (i su j e j su i)            = 6 C
+    //   half:      3 per coppia (su j) + 3 per particella (su i)       = 3 C + 3 N
+    //   half-smem: le coppie interne al blocco vanno in shared memory
+    //   half-warp: come half prima dell'aggregazione (il numero dopo si misura con ncu)
+    if (collideMode >= COLLIDE_SCATTER) {
+        ParticleSystem::ContactStats s;
+        psystem->analyzeContacts(&s);
+
+        double n = numParticles, global, shared = 0.0;
+
+        if (collideMode == COLLIDE_SCATTER) {
+            global = 6.0 * s.contacts;
+        }
+        else if (collideMode == COLLIDE_HALF_SMEM) {
+            global = 3.0 * (s.contacts - s.contactsInBlock) + 3.0 * n;
+            shared = 3.0 * s.contactsInBlock;
+        }
+        else {
+            global = 3.0 * s.contacts + 3.0 * n;
+        }
+
+        printf("Atomics (last frame): %.0f contact pairs (%.2f per particle, %.1f %% inside a block),\n"
+               "  %.0f global atomicAdd, %.0f shared atomicAdd per frame\n\n",
+               s.contacts,
+               2.0 * s.contacts / n,
+               100.0 * s.contactsInBlock / s.contacts,
+               global,
+               shared);
+        printf("ATOMIC_HEADER,mode,n,block,contacts,contacts_in_block,global_atomics,shared_atomics\n");
+        printf("ATOMIC,%s,%u,%u,%.0f,%.0f,%.0f,%.0f\n",
+               collideModeNames[collideMode],
+               numParticles,
+               collideBlockSize,
+               s.contacts,
+               s.contactsInBlock,
+               global,
+               shared);
     }
 
     if (g_dumpFile || g_compareFile) {

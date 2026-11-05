@@ -117,6 +117,15 @@ public:
     };
     void analyzeSmemCaching(SmemStats *stats);
 
+    // coppie a contatto dell'ultimo frame, per contare le atomiche delle varianti dello
+    // Step 3 (host-side replay)
+    struct ContactStats
+    {
+        double contacts;        // coppie (i, j) non ordinate con dist < 2r
+        double contactsInBlock; // ... con i e j nello stesso blocco di collide
+    };
+    void analyzeContacts(ContactStats *stats);
+
     // record per-phase CUDA events for the next maxFrames calls to update()
     void startPhaseTiming(int maxFrames);
     // wait for the recorded events, sum the time of each phase over the timed
@@ -165,6 +174,8 @@ protected: // data
     uint *m_dGridParticleIndex; // particle index for each particle
     uint *m_dCellStart;         // index of start of each cell in sorted list
     uint *m_dCellEnd;           // index of end of cell
+
+    float *m_dForce; // force accumulator of the atomic collide variants (float4 per particle)
 
     uint m_gridSortBits;
 

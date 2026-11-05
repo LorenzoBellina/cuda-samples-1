@@ -189,6 +189,7 @@ extern "C"
                  uint  *gridParticleIndex,
                  uint  *cellStart,
                  uint  *cellEnd,
+                 float *force,
                  uint   numParticles,
                  uint   numCells,
                  int    mode,
@@ -198,6 +199,64 @@ extern "C"
         // thread per particle
         uint numThreads, numBlocks;
         computeGridSize(numParticles, blockSize, numBlocks, numThreads);
+
+        // varianti atomiche (Step 3): azzeramento dell'accumulatore delle forze, kernel con
+        // atomicAdd, poi collideFinalizeD scrive newVel. Tutto rientra nel tempo di collide.
+        if (mode >= COLLIDE_SCATTER) {
+            checkCudaErrors(cudaMemsetAsync(force, 0, numParticles * sizeof(float4)));
+
+            switch (mode) {
+            case COLLIDE_SCATTER:
+                collideScatterD<<<numBlocks, numThreads>>>((float4 *)force,
+                                                           (const float4 *)sortedPos,
+                                                           (const float4 *)sortedVel,
+                                                           cellStart,
+                                                           cellEnd,
+                                                           numParticles);
+                break;
+
+            case COLLIDE_HALF:
+                collideHalfD<ACC_GLOBAL><<<numBlocks, numThreads>>>((float4 *)force,
+                                                                    (const float4 *)sortedPos,
+                                                                    (const float4 *)sortedVel,
+                                                                    cellStart,
+                                                                    cellEnd,
+                                                                    numParticles);
+                break;
+
+            case COLLIDE_HALF_SMEM:
+                // accumulatore x, y, z per ogni thread del blocco in shared memory dinamica
+                collideHalfD<ACC_SMEM><<<numBlocks, numThreads, 3 * numThreads * sizeof(float)>>>(
+                    (float4 *)force,
+                    (const float4 *)sortedPos,
+                    (const float4 *)sortedVel,
+                    cellStart,
+                    cellEnd,
+                    numParticles);
+                break;
+
+            default:
+            case COLLIDE_HALF_WARP:
+                collideHalfD<ACC_WARP><<<numBlocks, numThreads>>>((float4 *)force,
+                                                                  (const float4 *)sortedPos,
+                                                                  (const float4 *)sortedVel,
+                                                                  cellStart,
+                                                                  cellEnd,
+                                                                  numParticles);
+                break;
+            }
+
+            getLastCudaError("Kernel execution failed: atomic collide");
+
+            collideFinalizeD<<<numBlocks, numThreads>>>((float4 *)newVel,
+                                                        (const float4 *)sortedPos,
+                                                        (const float4 *)sortedVel,
+                                                        (const float4 *)force,
+                                                        gridParticleIndex,
+                                                        numParticles);
+            getLastCudaError("Kernel execution failed: collideFinalizeD");
+            return;
+        }
 
         // execute the kernel variant selected by mode
         switch (mode) {

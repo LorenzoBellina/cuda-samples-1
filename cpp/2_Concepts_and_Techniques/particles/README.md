@@ -43,7 +43,7 @@ Headless runs use `-benchmark`; the options below are added on top of the origin
 
 | Option | Default | Meaning |
 |---|---|---|
-| `-mode=<name>` | `base` | collision kernel variant: `base` = original sync-free gather kernel, `ldg` = same with `const __restrict__` + `__ldg` (read-only data cache), `smem` = neighbour positions of the block cached in shared memory |
+| `-mode=<name>` | `base` | collision kernel variant: `base` = original sync-free gather kernel, `ldg` = same with `const __restrict__` + `__ldg` (read-only data cache), `smem` = neighbour positions of the block cached in shared memory; atomic variants: `scatter` = each thread adds its force to its neighbours with `atomicAdd`, `half` = half-shell (each contact pair computed once, `atomicAdd` on both particles), `half-smem` = `half` with `atomicAdd_block` on a shared memory accumulator for pairs inside the block, `half-warp` = `half` with warp-aggregated atomics (cooperative groups) |
 | `-block=<k>` | `64` | threads per block of the collision kernel (multiple of 32) |
 | `-smemcap=<k>` | `10 * block` | `smem` only: shared memory per block, in particle positions (16 bytes each, at most 6320 = 99 KB) |
 | `-warmup=<k>` | `10` | warm-up steps; the system is then reset to the same initial state |
@@ -73,6 +73,14 @@ and reads positions from shared memory; blocks whose strips do not fit read from
 `-mode=smem` the benchmark also prints a `SMEM,...` line: fraction of blocks served by shared memory and
 neighbour position loads of the gather loop in `base` versus global loads of `smem` (host-side replay of
 the last frame).
+
+The atomic variants accumulate forces in a separate array (cleared before the kernel) and a second kernel
+writes the new velocities; both are included in the collide time. They add the same force terms as `base`
+(Newton's third law holds exactly in floating point for the DEM force), but in an order that depends on
+scheduling, so they match `base` only within rounding: use a tolerance with `-compare` (max position
+difference ~1e-7 after 10 steps, growing over time because of the chaotic dynamics). They also print an
+`ATOMIC,...` line: contact pairs of the last frame and the resulting per-thread `atomicAdd` operations per
+frame in global and shared memory (host-side replay; for `half-warp` the count is before aggregation).
 
 The OpenMP backend gives bit-identical results for any number of threads and schedule, and matches the GPU
 within rounding (max position difference ~1e-5 after 25 steps, ~1e-3 after 50 because of the chaotic dynamics).

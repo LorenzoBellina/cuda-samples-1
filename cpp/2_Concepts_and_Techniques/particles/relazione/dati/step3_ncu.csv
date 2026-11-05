@@ -1,0 +1,114 @@
+variant,kernel,metric,unit,value
+base,collideD,dram__bytes_read.sum,byte,10589696
+base,collideD,dram__bytes_write.sum,byte,4414848
+base,collideD,gpu__time_duration.sum,ns,444576
+base,collideD,l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_atom.sum,,0
+base,collideD,l1tex__t_sector_hit_rate.pct,%,79.83
+base,collideD,l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum,sector,10800939
+base,collideD,lts__t_requests_op_red.sum,request,0
+base,collideD,lts__t_sector_hit_rate.pct,%,81.90
+base,collideD,lts__t_sectors_op_red.sum,sector,0
+base,collideD,sm__sass_thread_inst_executed_op_fadd_pred_on.sum,inst,160588856
+base,collideD,sm__sass_thread_inst_executed_op_ffma_pred_on.sum,inst,184462778
+base,collideD,sm__sass_thread_inst_executed_op_fmul_pred_on.sum,inst,78771138
+base,collideD,sm__warps_active.avg.pct_of_peak_sustained_active,%,73.60
+base,collideD,smsp__average_warps_issue_stalled_drain_per_issue_active.ratio,inst,0.00
+base,collideD,smsp__average_warps_issue_stalled_lg_throttle_per_issue_active.ratio,inst,0.00
+base,collideD,smsp__average_warps_issue_stalled_long_scoreboard_per_issue_active.ratio,inst,2.31
+base,collideD,smsp__average_warps_issue_stalled_membar_per_issue_active.ratio,inst,0
+base,collideD,smsp__average_warps_issue_stalled_mio_throttle_per_issue_active.ratio,inst,0.15
+base,collideD,smsp__inst_executed.sum,inst,92859069
+base,collideD,smsp__sass_inst_executed_op_global_red.sum,inst,0
+base,collideD,smsp__sass_inst_executed_op_shared_atom.sum,inst,0
+base,collideD,smsp__thread_inst_executed_per_inst_executed.ratio,,13.41
+scatter,collideScatterD,dram__bytes_read.sum,byte,16287872
+scatter,collideScatterD,dram__bytes_write.sum,byte,4576896
+scatter,collideScatterD,gpu__time_duration.sum,ns,544384
+scatter,collideScatterD,l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_atom.sum,,0
+scatter,collideScatterD,l1tex__t_sector_hit_rate.pct,%,41.33
+scatter,collideScatterD,l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum,sector,10587769
+scatter,collideScatterD,lts__t_requests_op_red.sum,request,8538408
+scatter,collideScatterD,lts__t_sector_hit_rate.pct,%,96.46
+scatter,collideScatterD,lts__t_sectors_op_red.sum,sector,10137930
+scatter,collideScatterD,sm__sass_thread_inst_executed_op_fadd_pred_on.sum,inst,75655888
+scatter,collideScatterD,sm__sass_thread_inst_executed_op_ffma_pred_on.sum,inst,183463490
+scatter,collideScatterD,sm__sass_thread_inst_executed_op_fmul_pred_on.sum,inst,77989914
+scatter,collideScatterD,sm__warps_active.avg.pct_of_peak_sustained_active,%,73.18
+scatter,collideScatterD,smsp__average_warps_issue_stalled_drain_per_issue_active.ratio,inst,0.00
+scatter,collideScatterD,smsp__average_warps_issue_stalled_lg_throttle_per_issue_active.ratio,inst,0.27
+scatter,collideScatterD,smsp__average_warps_issue_stalled_long_scoreboard_per_issue_active.ratio,inst,3.86
+scatter,collideScatterD,smsp__average_warps_issue_stalled_membar_per_issue_active.ratio,inst,0
+scatter,collideScatterD,smsp__average_warps_issue_stalled_mio_throttle_per_issue_active.ratio,inst,0.14
+scatter,collideScatterD,smsp__inst_executed.sum,inst,95975265
+scatter,collideScatterD,smsp__sass_inst_executed_op_global_red.sum,inst,2213373
+scatter,collideScatterD,smsp__sass_inst_executed_op_shared_atom.sum,inst,0
+scatter,collideScatterD,smsp__thread_inst_executed_per_inst_executed.ratio,,11.20
+half,void collideHalfD<0>,dram__bytes_read.sum,byte,14568192
+half,void collideHalfD<0>,dram__bytes_write.sum,byte,4631296
+half,void collideHalfD<0>,gpu__time_duration.sum,ns,292416
+half,void collideHalfD<0>,l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_atom.sum,,0
+half,void collideHalfD<0>,l1tex__t_sector_hit_rate.pct,%,41.38
+half,void collideHalfD<0>,l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum,sector,5702803
+half,void collideHalfD<0>,lts__t_requests_op_red.sum,request,4085133
+half,void collideHalfD<0>,lts__t_sector_hit_rate.pct,%,92.83
+half,void collideHalfD<0>,lts__t_sectors_op_red.sum,sector,5529075
+half,void collideHalfD<0>,sm__sass_thread_inst_executed_op_fadd_pred_on.sum,inst,48505528
+half,void collideHalfD<0>,sm__sass_thread_inst_executed_op_ffma_pred_on.sum,inst,93708905
+half,void collideHalfD<0>,sm__sass_thread_inst_executed_op_fmul_pred_on.sum,inst,38999247
+half,void collideHalfD<0>,sm__warps_active.avg.pct_of_peak_sustained_active,%,72.81
+half,void collideHalfD<0>,smsp__average_warps_issue_stalled_drain_per_issue_active.ratio,inst,0.01
+half,void collideHalfD<0>,smsp__average_warps_issue_stalled_lg_throttle_per_issue_active.ratio,inst,0.45
+half,void collideHalfD<0>,smsp__average_warps_issue_stalled_long_scoreboard_per_issue_active.ratio,inst,3.90
+half,void collideHalfD<0>,smsp__average_warps_issue_stalled_membar_per_issue_active.ratio,inst,0
+half,void collideHalfD<0>,smsp__average_warps_issue_stalled_mio_throttle_per_issue_active.ratio,inst,0.14
+half,void collideHalfD<0>,smsp__inst_executed.sum,inst,49795648
+half,void collideHalfD<0>,smsp__sass_inst_executed_op_global_red.sum,inst,1174458
+half,void collideHalfD<0>,smsp__sass_inst_executed_op_shared_atom.sum,inst,0
+half,void collideHalfD<0>,smsp__thread_inst_executed_per_inst_executed.ratio,,11.03
+half-smem,void collideHalfD<1>,dram__bytes_read.sum,byte,13756544
+half-smem,void collideHalfD<1>,dram__bytes_write.sum,byte,4518528
+half-smem,void collideHalfD<1>,gpu__time_duration.sum,ns,373280
+half-smem,void collideHalfD<1>,l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_atom.sum,,4971
+half-smem,void collideHalfD<1>,l1tex__t_sector_hit_rate.pct,%,63.24
+half-smem,void collideHalfD<1>,l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum,sector,8984408
+half-smem,void collideHalfD<1>,lts__t_requests_op_red.sum,request,2535666
+half-smem,void collideHalfD<1>,lts__t_sector_hit_rate.pct,%,90.83
+half-smem,void collideHalfD<1>,lts__t_sectors_op_red.sum,sector,3426807
+half-smem,void collideHalfD<1>,sm__sass_thread_inst_executed_op_fadd_pred_on.sum,inst,49345870
+half-smem,void collideHalfD<1>,sm__sass_thread_inst_executed_op_ffma_pred_on.sum,inst,93699261
+half-smem,void collideHalfD<1>,sm__sass_thread_inst_executed_op_fmul_pred_on.sum,inst,38998044
+half-smem,void collideHalfD<1>,sm__warps_active.avg.pct_of_peak_sustained_active,%,79.19
+half-smem,void collideHalfD<1>,smsp__average_warps_issue_stalled_drain_per_issue_active.ratio,inst,0.02
+half-smem,void collideHalfD<1>,smsp__average_warps_issue_stalled_lg_throttle_per_issue_active.ratio,inst,0.02
+half-smem,void collideHalfD<1>,smsp__average_warps_issue_stalled_long_scoreboard_per_issue_active.ratio,inst,2.15
+half-smem,void collideHalfD<1>,smsp__average_warps_issue_stalled_membar_per_issue_active.ratio,inst,0
+half-smem,void collideHalfD<1>,smsp__average_warps_issue_stalled_mio_throttle_per_issue_active.ratio,inst,0.09
+half-smem,void collideHalfD<1>,smsp__inst_executed.sum,inst,65492201
+half-smem,void collideHalfD<1>,smsp__sass_inst_executed_op_global_red.sum,inst,951234
+half-smem,void collideHalfD<1>,smsp__sass_inst_executed_op_shared_atom.sum,inst,237902
+half-smem,void collideHalfD<1>,smsp__thread_inst_executed_per_inst_executed.ratio,,8.04
+half-warp,void collideHalfD<2>,dram__bytes_read.sum,byte,13930880
+half-warp,void collideHalfD<2>,dram__bytes_write.sum,byte,4597504
+half-warp,void collideHalfD<2>,gpu__time_duration.sum,ns,482080
+half-warp,void collideHalfD<2>,l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_atom.sum,,0
+half-warp,void collideHalfD<2>,l1tex__t_sector_hit_rate.pct,%,61.55
+half-warp,void collideHalfD<2>,l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum,sector,10281166
+half-warp,void collideHalfD<2>,lts__t_requests_op_red.sum,request,2908815
+half-warp,void collideHalfD<2>,lts__t_sector_hit_rate.pct,%,92.67
+half-warp,void collideHalfD<2>,lts__t_sectors_op_red.sum,sector,4670457
+half-warp,void collideHalfD<2>,sm__sass_thread_inst_executed_op_fadd_pred_on.sum,inst,48967094
+half-warp,void collideHalfD<2>,sm__sass_thread_inst_executed_op_ffma_pred_on.sum,inst,93705896
+half-warp,void collideHalfD<2>,sm__sass_thread_inst_executed_op_fmul_pred_on.sum,inst,39001697
+half-warp,void collideHalfD<2>,sm__warps_active.avg.pct_of_peak_sustained_active,%,72.95
+half-warp,void collideHalfD<2>,smsp__average_warps_issue_stalled_drain_per_issue_active.ratio,inst,0.00
+half-warp,void collideHalfD<2>,smsp__average_warps_issue_stalled_lg_throttle_per_issue_active.ratio,inst,0.00
+half-warp,void collideHalfD<2>,smsp__average_warps_issue_stalled_long_scoreboard_per_issue_active.ratio,inst,1.46
+half-warp,void collideHalfD<2>,smsp__average_warps_issue_stalled_membar_per_issue_active.ratio,inst,0
+half-warp,void collideHalfD<2>,smsp__average_warps_issue_stalled_mio_throttle_per_issue_active.ratio,inst,0.26
+half-warp,void collideHalfD<2>,smsp__inst_executed.sum,inst,82885473
+half-warp,void collideHalfD<2>,smsp__sass_inst_executed_op_global_red.sum,inst,1039374
+half-warp,void collideHalfD<2>,smsp__sass_inst_executed_op_shared_atom.sum,inst,0
+half-warp,void collideHalfD<2>,smsp__thread_inst_executed_per_inst_executed.ratio,,7.99
+finalize,collideFinalizeD,dram__bytes_read.sum,byte,13651840
+finalize,collideFinalizeD,dram__bytes_write.sum,byte,3100800
+finalize,collideFinalizeD,gpu__time_duration.sum,ns,43264

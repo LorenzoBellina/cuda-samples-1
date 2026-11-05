@@ -192,6 +192,9 @@ void ParticleSystem::_initialize(int numParticles)
     allocateArray((void **)&m_dCellStart, m_numGridCells * sizeof(uint));
     allocateArray((void **)&m_dCellEnd, m_numGridCells * sizeof(uint));
 
+    // accumulatore delle forze delle varianti atomiche di collide (Step 3)
+    allocateArray((void **)&m_dForce, memSize);
+
     if (m_bUseOpenGL) {
         m_colorVBO = createVBO(m_numParticles * 4 * sizeof(float));
         registerGLBufferObject(m_colorVBO, &m_cuda_colorvbo_resource);
@@ -244,6 +247,7 @@ void ParticleSystem::_finalize()
     freeArray(m_dGridParticleIndex);
     freeArray(m_dCellStart);
     freeArray(m_dCellEnd);
+    freeArray(m_dForce);
 
     if (m_bUseOpenGL) {
         unregisterGLBufferObject(m_cuda_colorvbo_resource);
@@ -314,6 +318,7 @@ void ParticleSystem::update(float deltaTime)
             m_dGridParticleIndex,
             m_dCellStart,
             m_dCellEnd,
+            m_dForce,
             m_numParticles,
             m_numGridCells,
             m_collideMode,
@@ -469,6 +474,56 @@ void ParticleSystem::analyzeSmemCaching(SmemStats *s)
     }
 
     s->meanStrip = s->cachedBlocks ? stripSum / s->cachedBlocks : 0.0;
+    delete[] hash;
+}
+
+void ParticleSystem::analyzeContacts(ContactStats *s)
+{
+    float *pos  = new float[4 * m_numParticles];
+    uint  *hash = new uint[m_numParticles];
+    copyArrayFromDevice(pos, m_dSortedPos, 0, sizeof(float) * 4 * m_numParticles);
+    copyArrayFromDevice(hash, m_dGridParticleHash, 0, sizeof(uint) * m_numParticles);
+    copyArrayFromDevice(m_hCellStart, m_dCellStart, 0, sizeof(uint) * m_numGridCells);
+    copyArrayFromDevice(m_hCellEnd, m_dCellEnd, 0, sizeof(uint) * m_numGridCells);
+
+    const int   gx = m_params.gridSize.x, gy = m_params.gridSize.y, gz = m_params.gridSize.z;
+    const int   slab        = gx * gy;
+    const float collideDist = 2.0f * m_params.particleRadius;
+
+    memset(s, 0, sizeof(*s));
+
+    // ogni coppia una volta: dal thread i, solo j > i, sulle 27 celle vicine
+    for (uint i = 0; i < m_numParticles; i++) {
+        int x = hash[i] % gx, y = (hash[i] / gx) % gy, z = hash[i] / slab;
+
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    uint nh = ((z + dz) & (gz - 1)) * slab + ((y + dy) & (gy - 1)) * gx + ((x + dx) & (gx - 1));
+                    uint start = m_hCellStart[nh];
+
+                    if (start == 0xffffffff) {
+                        continue;
+                    }
+
+                    for (uint j = std::max(start, i + 1); j < m_hCellEnd[nh]; j++) {
+                        float rx = pos[4 * j] - pos[4 * i], ry = pos[4 * j + 1] - pos[4 * i + 1],
+                              rz = pos[4 * j + 2] - pos[4 * i + 2];
+
+                        if (sqrtf(rx * rx + ry * ry + rz * rz) < collideDist) {
+                            s->contacts++;
+
+                            if (i / m_collideBlockSize == j / m_collideBlockSize) {
+                                s->contactsInBlock++;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    delete[] pos;
     delete[] hash;
 }
 

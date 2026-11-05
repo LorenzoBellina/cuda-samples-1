@@ -65,6 +65,7 @@ extern "C"
                  uint  *gridParticleIndex,
                  uint  *cellStart,
                  uint  *cellEnd,
+                 float *force, // accumulatore delle varianti atomiche (float4 per particella)
                  uint   numParticles,
                  uint   numCells,
                  int    mode,

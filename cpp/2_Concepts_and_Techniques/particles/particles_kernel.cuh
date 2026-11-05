@@ -35,7 +35,20 @@ typedef unsigned int uint;
 // base: sample originale (gather, letture da global memory)
 // ldg:  come base, letture tramite read-only data cache (Step 2)
 // smem: particelle vicine del blocco copiate in shared memory (Step 2)
-enum CollideMode { COLLIDE_BASE = 0, COLLIDE_LDG, COLLIDE_SMEM, NUM_COLLIDE_MODES };
+// scatter:   ogni thread aggiunge con atomicAdd la propria forza ai vicini (Step 3)
+// half:      half-shell, ogni coppia calcolata una volta, atomicAdd su entrambe (Step 3)
+// half-smem: come half, accumulo in shared memory con atomicAdd_block (Step 3)
+// half-warp: come half, warp aggregation delle atomiche sulla stessa particella (Step 3)
+enum CollideMode {
+    COLLIDE_BASE = 0,
+    COLLIDE_LDG,
+    COLLIDE_SMEM,
+    COLLIDE_SCATTER,
+    COLLIDE_HALF,
+    COLLIDE_HALF_SMEM,
+    COLLIDE_HALF_WARP,
+    NUM_COLLIDE_MODES
+};
 
 // simulation parameters
 struct SimParams

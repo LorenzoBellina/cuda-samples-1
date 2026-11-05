@@ -33,6 +33,7 @@
 #define _PARTICLES_KERNEL_H_
 
 #include <cooperative_groups.h>
+#include <cooperative_groups/reduce.h>
 #include <math.h>
 #include <stdio.h>
 
@@ -645,6 +646,284 @@ __global__ void collideSmemD(float4 *__restrict__       newVel,
 
     uint originalIndex    = gridParticleIndex[index];
     newVel[originalIndex] = make_float4(vel + force, 0.0f);
+}
+
+// =======================================================================================
+// Step 3 - sync-free (gather) contro operazioni atomiche (scatter)
+//
+// collideD e' "sync-free": ogni thread calcola la forza sulla PROPRIA particella e scrive
+// solo newVel[originalIndex], che nessun altro thread tocca. Non servono sincronizzazioni,
+// ma ogni coppia (i, j) di particelle a contatto viene calcolata due volte, una dal thread
+// i e una dal thread j.
+//
+// Le varianti seguenti scrivono invece sulle particelle VICINE, quindi piu' thread
+// aggiornano la stessa locazione e servono operazioni atomiche [Lez03 parte5 - Operazioni
+// atomiche: read-modify-write in una sola istruzione, serializzate dall'hardware sulla
+// stessa locazione]. Le forze si accumulano in un array force[] (float4 per particella,
+// in ordine di hash, componente w inutilizzata) azzerato prima del kernel; un secondo
+// kernel (collideFinalizeD) aggiunge la forza della sfera-cursore e scrive newVel come
+// collideD.
+//
+// Terza legge di Newton. In collideSpheres, scambiare A e B cambia segno a relPos, norm,
+// relVel e tanVel, e lo fa ESATTAMENTE anche in floating point (la negazione e' esatta,
+// length(-v) == length(v), b - a == -(a - b)): la forza su j dovuta a i e' quindi
+// esattamente -F(i, j). Le varianti half-shell calcolano ogni coppia una sola volta e
+// applicano +F a i e -F a j.
+//
+// Risultati. Le atomiche sommano i contributi in un ordine che dipende dallo scheduling,
+// e la somma floating point non e' associativa: i risultati differiscono da collideD per
+// arrotondamenti (e da un'esecuzione all'altra). La validazione si fa con una tolleranza.
+// =======================================================================================
+
+// ---------------------------------------------------------------------------------------
+// Variante "scatter": stessa visita a 27 celle di collideD, ma il thread i, per ogni
+// vicino j a contatto, aggiunge con atomicAdd a force[j] la forza che i esercita su j.
+// Il termine e' calcolato come lo calcolerebbe il thread j in collideD,
+// collideSpheres(pos_j, pos_i, ...), quindi ogni addendo e' identico a collideD: cambia
+// solo l'ordine della somma. Il lavoro e' lo stesso di collideD piu' 3 atomicAdd (x, y, z)
+// per ogni coppia ordinata a contatto. Le atomicAdd di cui non si usa il valore di
+// ritorno sono compilate come istruzioni RED (riduzione in L2, senza risposta al thread).
+// ---------------------------------------------------------------------------------------
+__global__ void collideScatterD(float4 *__restrict__       force, // output: forze (atomicAdd)
+                                const float4 *__restrict__ oldPos,
+                                const float4 *__restrict__ oldVel,
+                                const uint *__restrict__   cellStart,
+                                const uint *__restrict__   cellEnd,
+                                uint                       numParticles)
+{
+    uint index = __mul24(blockIdx.x, blockDim.x) + threadIdx.x;
+
+    if (index >= numParticles)
+        return;
+
+    float3 pos         = make_float3(oldPos[index]);
+    float3 vel         = make_float3(oldVel[index]);
+    int3   gridPos     = calcGridPos(pos);
+    float  collideDist = cudaParams.particleRadius + cudaParams.particleRadius;
+
+    for (int z = -1; z <= 1; z++) {
+        for (int y = -1; y <= 1; y++) {
+            for (int x = -1; x <= 1; x++) {
+                uint gridHash   = calcGridHash(gridPos + make_int3(x, y, z));
+                uint startIndex = cellStart[gridHash];
+
+                if (startIndex == 0xffffffff)
+                    continue;
+
+                uint endIndex = cellEnd[gridHash];
+
+                for (uint j = startIndex; j < endIndex; j++) {
+                    if (j == index)
+                        continue;
+
+                    float3 pos2 = make_float3(oldPos[j]);
+
+                    // solo le coppie a contatto danno forza: le altre non generano atomiche
+                    if (length(pos - pos2) < collideDist) {
+                        float3 vel2 = make_float3(oldVel[j]);
+                        float3 f    = collideSpheres(pos2,
+                                                  pos,
+                                                  vel2,
+                                                  vel,
+                                                  cudaParams.particleRadius,
+                                                  cudaParams.particleRadius,
+                                                  cudaParams.attraction);
+                        atomicAdd(&force[j].x, f.x);
+                        atomicAdd(&force[j].y, f.y);
+                        atomicAdd(&force[j].z, f.z);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Varianti half-shell: ogni coppia viene calcolata una sola volta. Una coppia (i, j) in
+// celle vicine e' vista dalla cella di i con offset d e dalla cella di j con offset -d:
+// basta visitare la meta' delle 26 celle vicine con offset "positivo" (dz > 0, oppure
+// dz == 0 e dy > 0, oppure dz == dy == 0 e dx > 0: 13 celle) piu' la cella stessa, dove
+// si considerano solo i vicini con j > i. Rispetto a collideD si dimezzano i calcoli e le
+// letture dei vicini, ma servono atomiche su entrambe le particelle di ogni coppia:
+// -F(i, j) va a j con atomicAdd mentre il thread i accumula +F(i, j) in un registro, e
+// alla fine aggiunge anche quello con atomicAdd (altri thread scrivono su force[i]).
+// Con la griglia avvolta ai bordi (gx, gy, gz >= 3) d e -d restano celle distinte, quindi
+// nessuna coppia e' contata due volte.
+//
+// Il template ACC sceglie dove vanno le atomiche sui vicini:
+//  - ACC_GLOBAL ("half"): atomicAdd in global memory, scope device [Lez03 parte5];
+//  - ACC_SMEM ("half-smem"): se j appartiene allo stesso blocco di i, atomicAdd_block su
+//    un accumulatore in shared memory [Lez03 parte5 - atomiche block-wide; Lez03 parte8 -
+//    contatore locale al blocco in shared memory: "l'uso delle atomic su una variabile in
+//    shared e' piu' efficiente"]; alla fine ogni thread somma il proprio accumulatore in
+//    global memory con una sola atomicAdd per componente. Nota (dal SASS, cc 8.6): la
+//    atomicAdd su float in shared memory non e' un'istruzione nativa ma un ciclo CAS
+//    (ATOMS.CAST.SPIN, ripetuto in caso di conflitto), mentre in global memory e' una
+//    RED.ADD.F32 eseguita in L2 [Lez03 parte5 - le atomiche disponibili dipendono dalla
+//    compute capability];
+//  - ACC_WARP ("half-warp"): warp aggregation [Lez03 parte8 - stream compaction]. I thread
+//    di un warp hanno particelle consecutive, spesso nella stessa cella: scorrono le stesse
+//    celle vicine nello stesso ordine e nello stesso momento aggiornano la stessa
+//    particella j. coalesced_threads() raccoglie i thread attivi [Lez03 parte7 - coalesced
+//    groups], labeled_partition li divide per valore di j (come __match_any_sync, Lez03
+//    parte7), reduce somma le forze con shuffle intra-warp e solo il leader del gruppo
+//    esegue l'atomicAdd.
+// ---------------------------------------------------------------------------------------
+enum { ACC_GLOBAL = 0, ACC_SMEM, ACC_WARP };
+
+// aggiunge f alla forza della particella j (indice ordinato); sAcc e' l'accumulatore in
+// shared memory del blocco (SoA: x, y, z a passo blockDim.x), first il primo indice del
+// blocco e count il numero di particelle del blocco
+template <int ACC>
+__device__ void addForce(float4 *force, float *sAcc, uint first, uint count, uint j, float3 f)
+{
+    if (ACC == ACC_SMEM && j - first < count) { // unsigned: j < first da' un valore enorme
+        uint t = j - first;
+        atomicAdd_block(&sAcc[t], f.x);
+        atomicAdd_block(&sAcc[blockDim.x + t], f.y);
+        atomicAdd_block(&sAcc[2 * blockDim.x + t], f.z);
+    }
+    else if (ACC == ACC_WARP) {
+        cg::coalesced_group active = cg::coalesced_threads();
+        cg::coalesced_group peers  = cg::labeled_partition(active, (int)j);
+        float               fx     = cg::reduce(peers, f.x, cg::plus<float>());
+        float               fy     = cg::reduce(peers, f.y, cg::plus<float>());
+        float               fz     = cg::reduce(peers, f.z, cg::plus<float>());
+
+        if (peers.thread_rank() == 0) {
+            atomicAdd(&force[j].x, fx);
+            atomicAdd(&force[j].y, fy);
+            atomicAdd(&force[j].z, fz);
+        }
+    }
+    else {
+        atomicAdd(&force[j].x, f.x);
+        atomicAdd(&force[j].y, f.y);
+        atomicAdd(&force[j].z, f.z);
+    }
+}
+
+template <int ACC>
+__global__ void collideHalfD(float4 *__restrict__       force, // output: forze (atomicAdd)
+                             const float4 *__restrict__ oldPos,
+                             const float4 *__restrict__ oldVel,
+                             const uint *__restrict__   cellStart,
+                             const uint *__restrict__   cellEnd,
+                             uint                       numParticles)
+{
+    extern __shared__ float sAcc[]; // solo ACC_SMEM: 3 * blockDim.x float
+
+    cg::thread_block cta   = cg::this_thread_block();
+    uint             first = blockIdx.x * blockDim.x;
+    uint             count = min(blockDim.x, numParticles - first);
+    uint             index = first + threadIdx.x;
+    bool             valid = index < numParticles;
+
+    if (ACC == ACC_SMEM) {
+        sAcc[threadIdx.x]                  = 0.0f;
+        sAcc[blockDim.x + threadIdx.x]     = 0.0f;
+        sAcc[2 * blockDim.x + threadIdx.x] = 0.0f;
+        cg::sync(cta); // accumulatori azzerati prima delle atomicAdd_block degli altri thread
+    }
+    else if (!valid) {
+        return;
+    }
+
+    float3 fi = make_float3(0.0f); // forza su i, accumulata in registro
+
+    if (valid) {
+        float3 pos         = make_float3(oldPos[index]);
+        float3 vel         = make_float3(oldVel[index]);
+        int3   gridPos     = calcGridPos(pos);
+        float  collideDist = cudaParams.particleRadius + cudaParams.particleRadius;
+
+        // offset (0,0,0) e i 13 offset "positivi", in ordine lessicografico (z, y, x)
+        for (int z = 0; z <= 1; z++) {
+            for (int y = (z == 0 ? 0 : -1); y <= 1; y++) {
+                for (int x = (z == 0 && y == 0 ? 0 : -1); x <= 1; x++) {
+                    uint gridHash   = calcGridHash(gridPos + make_int3(x, y, z));
+                    uint startIndex = cellStart[gridHash];
+
+                    if (startIndex == 0xffffffff)
+                        continue;
+
+                    uint endIndex = cellEnd[gridHash];
+
+                    // nella cella stessa solo j > i: ogni coppia una volta
+                    if (x == 0 && y == 0 && z == 0)
+                        startIndex = index + 1;
+
+                    for (uint j = startIndex; j < endIndex; j++) {
+                        float3 pos2 = make_float3(oldPos[j]);
+
+                        if (length(pos2 - pos) < collideDist) {
+                            float3 vel2 = make_float3(oldVel[j]);
+                            float3 f    = collideSpheres(pos,
+                                                      pos2,
+                                                      vel,
+                                                      vel2,
+                                                      cudaParams.particleRadius,
+                                                      cudaParams.particleRadius,
+                                                      cudaParams.attraction);
+                            fi += f;
+                            addForce<ACC>(force, sAcc, first, count, j, -f); // terza legge di Newton
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (ACC == ACC_SMEM) {
+        cg::sync(cta); // tutte le atomicAdd_block del blocco sono terminate
+
+        if (valid) {
+            fi.x += sAcc[threadIdx.x];
+            fi.y += sAcc[blockDim.x + threadIdx.x];
+            fi.z += sAcc[2 * blockDim.x + threadIdx.x];
+        }
+    }
+
+    if (valid) {
+        // altri thread (di altri blocchi, o dello stesso con ACC_GLOBAL/ACC_WARP) scrivono
+        // su force[index]: anche il contributo proprio va aggiunto con un'atomica
+        atomicAdd(&force[index].x, fi.x);
+        atomicAdd(&force[index].y, fi.y);
+        atomicAdd(&force[index].z, fi.z);
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Chiusura delle varianti atomiche: velocita' nuova = vecchia + forze dei vicini + forza
+// della sfera-cursore, scritta nella posizione originale della particella come collideD.
+// E' un map indipendente per particella: nessuna atomica.
+// ---------------------------------------------------------------------------------------
+__global__ void collideFinalizeD(float4 *__restrict__       newVel,
+                                 const float4 *__restrict__ oldPos,
+                                 const float4 *__restrict__ oldVel,
+                                 const float4 *__restrict__ force,
+                                 const uint *__restrict__   gridParticleIndex,
+                                 uint                       numParticles)
+{
+    uint index = __mul24(blockIdx.x, blockDim.x) + threadIdx.x;
+
+    if (index >= numParticles)
+        return;
+
+    float3 pos = make_float3(oldPos[index]);
+    float3 vel = make_float3(oldVel[index]);
+    float3 f   = make_float3(force[index]);
+
+    f += collideSpheres(pos,
+                        cudaParams.colliderPos,
+                        vel,
+                        make_float3(0.0f, 0.0f, 0.0f),
+                        cudaParams.particleRadius,
+                        cudaParams.colliderRadius,
+                        0.0f);
+
+    uint originalIndex    = gridParticleIndex[index];
+    newVel[originalIndex] = make_float4(vel + f, 0.0f);
 }
 
 #endif
